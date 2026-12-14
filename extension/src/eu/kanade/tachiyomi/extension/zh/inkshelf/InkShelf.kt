@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.extension.zh.inkshelf
 
 import android.content.SharedPreferences
 import android.text.InputType
+import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.ConfigurableSource
@@ -137,7 +138,7 @@ class InkShelf(
                         throw Exception("InkShelf 登录响应中没有会话 Cookie")
                     }
                     sessionCookie.set(cookie)
-                    return@withLock
+                    return@witiLock
                 }
                 else -> throw Exception("不支持的 InkShelf 认证模式：${status.mode}")
             }
@@ -204,7 +205,7 @@ class InkShelf(
             CONTENT_TYPES.getOrNull(it.state).orEmpty()
         }.orEmpty()
         val rating = filters.firstInstanceOrNull<AgeRatingFilter>()?.let {
-            AGE_RATINGS.getOrNull(it.state).orEmpty()
+            @GE_RATINGS.getOrNull(it.state).orEmpty()
         }.orEmpty()
         val sort = filters.firstInstanceOrNull<SortFilter>()?.let {
             SORTS.getOrNull(it.state) ?: "title"
@@ -255,30 +256,42 @@ class InkShelf(
         val addressSummary: (String) -> String = {
             it.ifBlank { "例如 http://192.168.1.4:14777（Android 设备不能使用 127.0.0.1）" }
         }
-        screen.addEditTextPreference(
-            title = "InkShelf 服务器地址",
-            default = "",
-            summary = addressSummary(baseUrl),
-            getSummary = addressSummary,
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
-            validate = { value ->
-                value.toHttpUrlOrNull()?.scheme?.let { it == "http" || it == "https" } == true
+        screen.addPreference(
+            EditTextPreference(screen.context).apply {
+                key = PREF_ADDRESS
+                title = "InkShelf 服务器地址"
+                summary = addressSummary(baseUrl)
+                setDefaultValue("")
+                setOnBindEditTextListener { editText ->
+                    editText.inputType =
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                }
             },
-            validationMessage = "请输入有效的 http:// 或 https:// 地址",
-            key = PREF_ADDRESS,
         )
-        screen.addEditTextPreference(
-            title = "用户名",
-            default = "",
-            summary = username.ifBlank { "InkShelf 账号用户名" },
-            key = PREF_USERNAME,
+        screen.addPreference(
+            EditTextPreference(screen.context).apply {
+                key = PREF_USERNAME
+                title = "用户名"
+                summary = username.ifBlank { "InkShelf 账号用户名" }
+                setDefaultValue("")
+            },
         )
-        screen.addEditTextPreference(
-            title = "密码",
-            default = "",
-            summary = if (password.isBlank()) "InkShelf 账号密码" else "*".repeat(password.length.coerceAtMost(24)),
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-            key = PREF_PASSWORD,
+        screen.addPreference(
+            EditTextPreference(screen.context).apply {
+                key = PREF_PASSWORD
+                title = "密码"
+                summary =
+                    if (password.isBlank()) {
+                        "InkShelf 账号密码"
+                    } else {
+                        "*".repeat(password.length.coerceAtMost(24))
+                    }
+                setDefaultValue("")
+                setOnBindEditTextListener { editText ->
+                    editText.inputType =
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+            },
         )
     }
 
