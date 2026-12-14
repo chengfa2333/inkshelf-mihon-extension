@@ -25,11 +25,44 @@ jobs:
           ref: main
           path: upstream
 
-      - name: Extract InkShelf extension source
+      - name: Generate extension icons
         run: |
-          mkdir -p extracted
-          unzip -q inkshelf-mihon-extension.zip -d extracted
-          cp -R extracted/extension upstream/src/zh/inkshelf
+          python - <<'PY'
+          import struct, zlib
+          from pathlib import Path
+
+          def chunk(kind, data):
+              return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+
+          def make_icon(size):
+              rows = []
+              for y in range(size):
+                  row = bytearray([0])
+                  for x in range(size):
+                      # Blue icon with a simple white open-book mark.
+                      in_book = int(size * 0.2) <= x <= int(size * 0.8) and int(size * 0.28) <= y <= int(size * 0.72)
+                      spine = abs(x - size / 2) <= max(1, size * 0.035)
+                      fold = spine and int(size * 0.28) <= y <= int(size * 0.72)
+                      if in_book and not fold:
+                          row.extend((255, 255, 255, 255))
+                      elif fold:
+                          row.extend((190, 220, 255, 255))
+                      else:
+                          row.extend((10, 132, 255, 255))
+                  rows.append(bytes(row))
+              ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
+
+          sizes = {"mipmap-mdpi": 48, "mipmap-hdpi": 72, "mipmap-xhdpi": 96, "mipmap-xxhdpi": 144, "mipmap-xxxhdpi": 192}
+          for folder, size in sizes.items():
+              target = Path("extension/res") / folder / "ic_launcher.png"
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(make_icon(size))
+          PY
+
+      - name: Add InkShelf extension to upstream builder
+        run: |
+          cp -R extension upstream/src/zh/inkshelf
           sed -i 's/^loadAllIndividualExtensions()$/loadIndividualExtension("zh", "inkshelf")/' upstream/settings.gradle.kts
 
       - name: Set up Java
