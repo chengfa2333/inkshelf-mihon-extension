@@ -205,7 +205,7 @@ class InkShelf(
             CONTENT_TYPES.getOrNull(it.state).orEmpty()
         }.orEmpty()
         val rating = filters.firstInstanceOrNull<AgeRatingFilter>()?.let {
-            @GE_RATINGS.getOrNull(it.state).orEmpty()
+            AGE_RATINGS.getOrNull(it.state).orEmpty()
         }.orEmpty()
         val sort = filters.firstInstanceOrNull<SortFilter>()?.let {
             SORTS.getOrNull(it.state) ?: "title"
