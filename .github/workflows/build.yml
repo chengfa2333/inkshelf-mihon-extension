@@ -39,7 +39,6 @@ jobs:
               for y in range(size):
                   row = bytearray([0])
                   for x in range(size):
-                      # Blue icon with a simple white open-book mark.
                       in_book = int(size * 0.2) <= x <= int(size * 0.8) and int(size * 0.28) <= y <= int(size * 0.72)
                       spine = abs(x - size / 2) <= max(1, size * 0.035)
                       fold = spine and int(size * 0.28) <= y <= int(size * 0.72)
@@ -74,21 +73,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Generate temporary signing key
+      - name: Prepare fixed signing key
         working-directory: upstream
         run: |
-          keytool -genkeypair -v \
-            -keystore signingkey.jks \
-            -storepass inkshelfci \
-            -keypass inkshelfci \
-            -alias inkshelf \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=InkShelf, OU=Local, O=InkShelf, C=CN"
-          echo "ALIAS=inkshelf" >> "$GITHUB_ENV"
-          echo "KEY_STORE_PASSWORD=inkshelfci" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=inkshelfci" >> "$GITHUB_ENV"
+          printf '%s' "${{ secrets.SIGNING_KEY }}" | base64 -d > signingkey.jks
 
       - name: Format Kotlin source
         working-directory: upstream
@@ -96,6 +84,10 @@ jobs:
 
       - name: Build release APK
         working-directory: upstream
+        env:
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :src:zh:inkshelf:assembleRelease --stacktrace
 
       - name: Collect APK
@@ -111,6 +103,58 @@ jobs:
           path: artifact/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish extension repository
+        run: |
+          APK_PATH=$(find artifact -type f -name '*.apk' | head -n 1)
+          APK_NAME=$(basename "$APK_PATH")
+          BUILD_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' extension/build.gradle.kts | head -n 1)
+          BUILD_VERSION=$(printf '%s' "$APK_NAME" | sed -E 's/.*-v([0-9][0-9.]*)\.apk$/\1/')
+          export APK_PATH APK_NAME BUILD_CODE BUILD_VERSION
+          mkdir -p generated-repo/apk
+          cp "$APK_PATH" "generated-repo/apk/$APK_NAME"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          index = [
+              {
+                  "name": "InkShelf",
+                  "pkg": "eu.kanade.tachiyomi.extension.zh.inkshelf",
+                  "apk": f"apk/{os.environ['APK_NAME']}",
+                  "lang": "zh",
+                  "code": int(os.environ["BUILD_CODE"]),
+                  "version": os.environ["BUILD_VERSION"],
+                  "nsfw": 0,
+                  "sources": [
+                      {
+                          "name": "InkShelf",
+                          "lang": "zh",
+                          "id": "8239174612390517362",
+                          "baseUrl": "https://127.0.0.1:14777"
+                      }
+                  ]
+              }
+          ]
+          Path("generated-repo/index.min.json").write_text(
+              json.dumps(index, ensure_ascii=False, separators=(",", ":")),
+              encoding="utf-8"
+          )
+          PY
+          git worktree add --detach publish-repo
+          cd publish-repo
+          git checkout --orphan repo
+          git rm -rf .
+          mkdir -p apk
+          cp ../generated-repo/apk/*.apk apk/
+          cp ../generated-repo/index.min.json index.min.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apk index.min.json
+          git commit -m "Publish InkShelf ${BUILD_VERSION} (${BUILD_CODE})"
+          git push --force origin HEAD:repo
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
