@@ -1,0 +1,76 @@
+name: Build InkShelf Mihon Extension
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout current Mihon extension build system
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: keiyoushi/extensions-source
+          ref: main
+          path: upstream
+
+      - name: Extract InkShelf extension source
+        run: |
+          mkdir -p extracted
+          unzip -q inkshelf-mihon-extension.zip -d extracted
+          cp -R extracted/extension upstream/src/zh/inkshelf
+          sed -i 's/^loadAllIndividualExtensions()$/loadIndividualExtension("zh", "inkshelf")/' upstream/settings.gradle.kts
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Generate temporary signing key
+        working-directory: upstream
+        run: |
+          keytool -genkeypair -v \
+            -keystore signingkey.jks \
+            -storepass inkshelfci \
+            -keypass inkshelfci \
+            -alias inkshelf \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=InkShelf, OU=Local, O=InkShelf, C=CN"
+          echo "ALIAS=inkshelf" >> "$GITHUB_ENV"
+          echo "KEY_STORE_PASSWORD=inkshelfci" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=inkshelfci" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        working-directory: upstream
+        run: ./gradlew :src:zh:inkshelf:assembleRelease --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p artifact
+          find upstream/src/zh/inkshelf/build/outputs -type f -name '*.apk' -exec cp {} artifact/ \;
+          ls -lh artifact
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: InkShelf-Mihon-Extension
+          path: artifact/*.apk
+          if-no-files-found: error
+          retention-days: 30
