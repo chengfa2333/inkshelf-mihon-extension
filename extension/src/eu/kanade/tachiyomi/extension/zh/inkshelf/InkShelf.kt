@@ -138,7 +138,7 @@ class InkShelf(
                         throw Exception("InkShelf 登录响应中没有会话 Cookie")
                     }
                     sessionCookie.set(cookie)
-                    return@witiLock
+                    return@withLock
                 }
                 else -> throw Exception("不支持的 InkShelf 认证模式：${status.mode}")
             }
