@@ -90,6 +90,10 @@ jobs:
           echo "KEY_STORE_PASSWORD=inkshelfci" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=inkshelfci" >> "$GITHUB_ENV"
 
+      - name: Format Kotlin source
+        working-directory: upstream
+        run: ./gradlew :src:zh:inkshelf:spotlessApply --stacktrace
+
       - name: Build release APK
         working-directory: upstream
         run: ./gradlew :src:zh:inkshelf:assembleRelease --stacktrace
