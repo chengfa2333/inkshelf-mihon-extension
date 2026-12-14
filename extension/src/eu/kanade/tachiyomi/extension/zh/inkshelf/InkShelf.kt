@@ -1,0 +1,425 @@
+package eu.kanade.tachiyomi.extension.zh.inkshelf
+
+import android.content.SharedPreferences
+import android.text.InputType
+import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.source.UnmeteredSource
+import eu.kanade.tachiyomi.source.model.Filter
+import eu.kanade.tachiyomi.source.model.FilterList
+import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
+import keiyoushi.network.get
+import keiyoushi.network.post
+import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonRequestBody
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import okhttp3.Credentials
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicReference
+
+@Source
+class InkShelf(
+    override val lang: String,
+    override val id: Long,
+) : KeiSource(),
+    ConfigurableSource,
+    UnmeteredSource {
+
+    private val preferences: SharedPreferences by getPreferencesLazy()
+
+    override val name: String = "InkShelf"
+
+    override val baseUrl: String
+        get() = preferences.getString(PREF_ADDRESS, "")!!.trim().trimEnd('/')
+
+    private val username: String
+        get() = preferences.getString(PREF_USERNAME, "")!!.trim()
+
+    private val password: String
+        get() = preferences.getString(PREF_PASSWORD, "")!!
+
+    private val sessionCookie = AtomicReference<String?>(null)
+    private val loginMutex = Mutex()
+
+    @Volatile
+    private var useBasicAuth = false
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
+        addInterceptor { chain ->
+            val request = chain.request()
+            val cookie = sessionCookie.get()
+            if (cookie.isNullOrBlank()) {
+                chain.proceed(request)
+            } else {
+                chain.proceed(
+                    request.newBuilder()
+                        .header("Cookie", cookie)
+                        .build(),
+                )
+            }
+        }
+    }
+
+    override fun Headers.Builder.configureHeaders(): Headers.Builder = apply {
+        set("Accept", "application/json")
+        if (useBasicAuth && username.isNotBlank()) {
+            set("Authorization", Credentials.basic(username, password))
+        }
+    }
+
+    private suspend fun authenticate(force: Boolean = false) {
+        loginMutex.withLock {
+            val server = baseUrl
+            if (server.isBlank()) {
+                throw Exception("请先在 InkShelf 扩展设置中填写服务器地址，例如 http://192.168.1.4:14777")
+            }
+            if (server.toHttpUrlOrNull() == null) {
+                throw Exception("InkShelf 服务器地址无效")
+            }
+
+            val status = try {
+                client.get("$server/api/auth/status", Fetch.XHR).parseAs<AuthStatusDto>()
+            } catch (error: Exception) {
+                throw Exception("无法连接 InkShelf：${error.message ?: server}")
+            }
+
+            when (status.mode) {
+                "basic" -> {
+                    useBasicAuth = true
+                    if (username.isBlank() || password.isBlank()) {
+                        throw Exception("InkShelf 正在使用 APP_PASSWORD 兼容模式，请填写用户名和密码")
+                    }
+                    return@withLock
+                }
+                "accounts" -> {
+                    useBasicAuth = false
+                    if (!force && status.authenticated) {
+                        return@withLock
+                    }
+                    if (status.setupRequired) {
+                        throw Exception("InkShelf 尚未初始化，请先在浏览器中创建管理员账号")
+                    }
+                    if (username.isBlank() || password.isBlank()) {
+                        throw Exception("请先在 InkShelf 扩展设置中填写用户名和密码")
+                    }
+                    val response = try {
+                        client.post(
+                            "$server/api/auth/login",
+                            Fetch.XHR,
+                            LoginRequestDto(username, password).toJsonRequestBody(),
+                        )
+                    } catch (_: HttpException) {
+                        throw Exception("InkShelf 登录失败，请检查用户名和密码")
+                    } catch (error: Exception) {
+                        throw Exception("InkShelf 登录失败：${error.message ?: "网络错误"}")
+                    }
+                    val cookie = response.headers["Set-Cookie"]
+                        ?.substringBefore(';')
+                        ?.takeIf { it.startsWith("inkshelf_session=") }
+                    if (cookie.isNullOrBlank()) {
+                        throw Exception("InkShelf 登录响应中没有会话 Cookie")
+                    }
+                    sessionCookie.set(cookie)
+                    return@withLock
+                }
+                else -> throw Exception("不支持的 InkShelf 认证模式：${status.mode}")
+            }
+        }
+    }
+
+    private suspend inline fun <reified T> getJson(path: String): T {
+        authenticate()
+        val url = if (path.startsWith("http://") || path.startsWith("https://")) {
+            path
+        } else {
+            "$baseUrl$path"
+        }
+        return try {
+            client.get(url, Fetch.XHR).parseAs<T>()
+        } catch (error: HttpException) {
+            if (error.code == 401) {
+                sessionCookie.set(null)
+                authenticate(force = true)
+                try {
+                    client.get(url, Fetch.XHR).parseAs<T>()
+                } catch (retryError: HttpException) {
+                    if (retryError.code == 401) {
+                        throw Exception("InkShelf 认证失败，请检查用户名和密码")
+                    }
+                    throw retryError
+                }
+            } else {
+                throw error
+            }
+        }
+    }
+
+    private suspend fun fetchSeries(query: String = "", type: String = "", rating: String = "", sort: String = "title"): List<SeriesDto> {
+        val params = buildList {
+            if (query.isNotBlank()) add("q" to query.trim())
+            if (type.isNotBlank()) add("type" to type)
+            if (rating.isNotBlank()) add("rating" to rating)
+            if (sort.isNotBlank()) add("sort" to sort)
+        }
+        val suffix = if (params.isEmpty()) {
+            ""
+        } else {
+            params.joinToString("&", prefix = "?") { (key, value) ->
+                "$key=${URLEncoder.encode(value, "UTF-8")}"
+            }
+        }
+        return getJson<SeriesResponseDto>("/api/series$suffix").series
+    }
+
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        if (page > 1) return MangasPage(emptyList(), hasNextPage = false)
+        return MangasPage(fetchSeries(sort = "title").map { it.toSManga() }, hasNextPage = false)
+    }
+
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        if (page > 1) return MangasPage(emptyList(), hasNextPage = false)
+        return MangasPage(fetchSeries(sort = "updated").map { it.toSManga() }, hasNextPage = false)
+    }
+
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        if (page > 1) return MangasPage(emptyList(), hasNextPage = false)
+        val type = filters.firstInstanceOrNull<ContentTypeFilter>()?.let {
+            CONTENT_TYPES.getOrNull(it.state).orEmpty()
+        }.orEmpty()
+        val rating = filters.firstInstanceOrNull<AgeRatingFilter>()?.let {
+            AGE_RATINGS.getOrNull(it.state).orEmpty()
+        }.orEmpty()
+        val sort = filters.firstInstanceOrNull<SortFilter>()?.let {
+            SORTS.getOrNull(it.state) ?: "title"
+        } ?: "title"
+        return MangasPage(
+            fetchSeries(query = query, type = type, rating = rating, sort = sort).map { it.toSManga() },
+            hasNextPage = false,
+        )
+    }
+
+    override suspend fun getMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter>,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
+    ): SMangaUpdate {
+        val seriesId = manga.url.substringAfterLast('/')
+        val dto = getJson<SeriesDto>("/api/series/$seriesId")
+        return SMangaUpdate(
+            manga = { if (fetchDetails) dto.toSManga() else manga },
+            chapters = { if (fetchChapters) dto.toChapters() else chapters },
+        )
+    }
+
+    override suspend fun getPageList(chapter: SChapter): List<Page> {
+        val comic = getJson<ComicDto>(chapter.url)
+        return (0 until comic.pageCount).map { index ->
+            Page(
+                index = index,
+                imageUrl = "$baseUrl${chapter.url}/pages/$index",
+            )
+        }
+    }
+
+    override fun getImageRequest(page: Page) = super.getImageRequest(page).newBuilder()
+        .header("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.8")
+        .build()
+
+    protected override fun getFilterList(data: JsonElement?): FilterList = FilterList(
+        listOf(
+            ContentTypeFilter(),
+            AgeRatingFilter(),
+            SortFilter(),
+        ),
+    )
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        val addressSummary: (String) -> String = {
+            it.ifBlank { "例如 http://192.168.1.4:14777（Android 设备不能使用 127.0.0.1）" }
+        }
+        screen.addEditTextPreference(
+            title = "InkShelf 服务器地址",
+            default = "",
+            summary = addressSummary(baseUrl),
+            getSummary = addressSummary,
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            validate = { value ->
+                value.toHttpUrlOrNull()?.scheme?.let { it == "http" || it == "https" } == true
+            },
+            validationMessage = "请输入有效的 http:// 或 https:// 地址",
+            key = PREF_ADDRESS,
+        )
+        screen.addEditTextPreference(
+            title = "用户名",
+            default = "",
+            summary = username.ifBlank { "InkShelf 账号用户名" },
+            key = PREF_USERNAME,
+        )
+        screen.addEditTextPreference(
+            title = "密码",
+            default = "",
+            summary = if (password.isBlank()) "InkShelf 账号密码" else "*".repeat(password.length.coerceAtMost(24)),
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            key = PREF_PASSWORD,
+        )
+    }
+
+    private fun SeriesDto.toSManga(): SManga = SManga(
+        url = "/api/series/$id",
+        title = title.ifBlank { "未命名漫画" },
+        thumbnailUrl = "$baseUrl/api/series/$id/cover?v=${updatedAt.orEmpty()}",
+        author = author.takeIf { it.isNotBlank() },
+        artist = author.takeIf { it.isNotBlank() },
+        description = description.takeIf { it.isNotBlank() },
+        genres = tags.map { it.name }.filter { it.isNotBlank() },
+        status = when (status) {
+            "ongoing" -> SManga.Status.ONGOING
+            "completed" -> SManga.Status.COMPLETED
+            "hiatus" -> SManga.Status.ON_HIATUS
+            "cancelled" -> SManga.Status.CANCELLED
+            else -> SManga.Status.UNKNOWN
+        },
+        initialized = true,
+    )
+
+    private fun SeriesDto.toChapters(): List<SChapter> = chapters
+        .sortedBy { it.order }
+        .map { chapter ->
+            val label = chapter.label.trim()
+            val chapterTitle = chapter.title.trim()
+            val displayName = when {
+                label.isBlank() -> chapterTitle.ifBlank { "未命名章节" }
+                chapterTitle.isBlank() || chapterTitle == label || chapterTitle == title -> label
+                else -> "$label · $chapterTitle"
+            }
+            SChapter(
+                url = "/api/comics/${chapter.id}",
+                name = displayName,
+                chapterNumber = chapter.order.takeIf { it > 0 }?.toFloat() ?: -1f,
+                scanlators = listOfNotNull(author.takeIf { it.isNotBlank() }),
+                dateUpload = parseDate(chapter.updatedAt),
+            )
+        }
+
+    private fun parseDate(value: String?): Long = runCatching {
+        Instant.parse(value ?: "").toEpochMilli()
+    }.getOrDefault(0L)
+
+    private class ContentTypeFilter : Filter.Select<String>(
+        "类型",
+        arrayOf("全部类型", "日漫", "国漫", "韩漫", "欧美漫画", "条漫", "同人志", "画集", "轻小说", "其他", "未设置"),
+        0,
+    )
+
+    private class AgeRatingFilter : Filter.Select<String>(
+        "年龄分级",
+        arrayOf("全部分级", "全年龄", "青少年", "成熟内容", "成人内容", "未分级", "未设置"),
+        0,
+    )
+
+    private class SortFilter : Filter.Select<String>(
+        "排序",
+        arrayOf("标题", "最近更新"),
+        0,
+    )
+
+    companion object {
+        private const val PREF_ADDRESS = "Address"
+        private const val PREF_USERNAME = "Username"
+        private const val PREF_PASSWORD = "Password"
+
+        private val CONTENT_TYPES = listOf(
+            "",
+            "manga",
+            "manhua",
+            "manhwa",
+            "comic",
+            "webtoon",
+            "doujinshi",
+            "artbook",
+            "novel",
+            "other",
+            "__unset__",
+        )
+
+        private val AGE_RATINGS = listOf(
+            "",
+            "all",
+            "teen",
+            "mature",
+            "explicit",
+            "unknown",
+            "__unset__",
+        )
+
+        private val SORTS = listOf("title", "updated")
+    }
+}
+
+@Serializable
+private data class AuthStatusDto(
+    val mode: String = "",
+    val setupRequired: Boolean = false,
+    val authenticated: Boolean = false,
+)
+
+@Serializable
+private data class LoginRequestDto(
+    val username: String,
+    val password: String,
+)
+
+@Serializable
+private data class SeriesResponseDto(
+    val series: List<SeriesDto> = emptyList(),
+)
+
+@Serializable
+private data class SeriesDto(
+    val id: String,
+    val title: String = "",
+    val author: String = "",
+    val description: String = "",
+    val status: String = "",
+    val updatedAt: String? = null,
+    val tags: List<TagDto> = emptyList(),
+    val chapters: List<ChapterDto> = emptyList(),
+)
+
+@Serializable
+private data class TagDto(
+    val name: String = "",
+)
+
+@Serializable
+private data class ChapterDto(
+    val id: String,
+    val title: String = "",
+    val label: String = "",
+    val order: Int = 0,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+private data class ComicDto(
+    val id: String,
+    val pageCount: Int = 0,
+)
