@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.extension.zh.inkshelf
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.text.InputType
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
@@ -62,6 +63,12 @@ class InkShelf(
     @Volatile
     private var useBasicAuth = false
 
+    @Volatile
+    private var authenticatedServer = ""
+
+    @Volatile
+    private var authenticatedAt = 0L
+
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
         addInterceptor { chain ->
             val request = chain.request()
@@ -94,9 +101,23 @@ class InkShelf(
             if (server.toHttpUrlOrNull() == null) {
                 throw Exception("InkShelf 服务器地址无效")
             }
+            val now = SystemClock.elapsedRealtime()
+            if (
+                !force &&
+                authenticatedServer == server &&
+                now - authenticatedAt in 0 until AUTH_CACHE_MS &&
+                (useBasicAuth || !sessionCookie.get().isNullOrBlank())
+            ) {
+                return@withLock
+            }
 
             val status = try {
                 client.get("$server/api/auth/status", Fetch.XHR).parseAs<AuthStatusDto>()
+            } catch (error: HttpException) {
+                throw when (error.code) {
+                    429 -> Exception("InkShelf 请求过于频繁，请稍后重试")
+                    else -> Exception("InkShelf 服务返回 HTTP ${error.code}")
+                }
             } catch (error: Exception) {
                 throw Exception("无法连接 InkShelf：${error.message ?: server}")
             }
@@ -107,11 +128,15 @@ class InkShelf(
                     if (username.isBlank() || password.isBlank()) {
                         throw Exception("InkShelf 正在使用 APP_PASSWORD 兼容模式，请填写用户名和密码")
                     }
+                    authenticatedServer = server
+                    authenticatedAt = now
                     return@withLock
                 }
                 "accounts" -> {
                     useBasicAuth = false
                     if (!force && status.authenticated) {
+                        authenticatedServer = server
+                        authenticatedAt = now
                         return@withLock
                     }
                     if (status.setupRequired) {
@@ -126,18 +151,25 @@ class InkShelf(
                             Fetch.XHR,
                             LoginRequestDto(username, password).toJsonRequestBody(),
                         )
-                    } catch (_: HttpException) {
-                        throw Exception("InkShelf 登录失败，请检查用户名和密码")
+                    } catch (error: HttpException) {
+                        throw when (error.code) {
+                            401 -> Exception("InkShelf 登录失败，请检查用户名和密码")
+                            429 -> Exception("InkShelf 登录尝试过于频繁，请稍后重试")
+                            in 500..599 -> Exception("InkShelf 服务器暂时不可用（HTTP ${error.code}）")
+                            else -> Exception("InkShelf 登录失败（HTTP ${error.code}）")
+                        }
                     } catch (error: Exception) {
                         throw Exception("InkShelf 登录失败：${error.message ?: "网络错误"}")
                     }
-                    val cookie = response.headers["Set-Cookie"]
+                    val cookie = response.headers.values("Set-Cookie")
+                        .firstOrNull { it.startsWith("inkshelf_session=") }
                         ?.substringBefore(';')
-                        ?.takeIf { it.startsWith("inkshelf_session=") }
                     if (cookie.isNullOrBlank()) {
                         throw Exception("InkShelf 登录响应中没有会话 Cookie")
                     }
                     sessionCookie.set(cookie)
+                    authenticatedServer = server
+                    authenticatedAt = now
                     return@withLock
                 }
                 else -> throw Exception("不支持的 InkShelf 认证模式：${status.mode}")
@@ -157,6 +189,7 @@ class InkShelf(
         } catch (error: HttpException) {
             if (error.code == 401) {
                 sessionCookie.set(null)
+                authenticatedAt = 0L
                 authenticate(force = true)
                 try {
                     client.get(url, Fetch.XHR).parseAs<T>()
@@ -284,7 +317,7 @@ class InkShelf(
                     if (password.isBlank()) {
                         "InkShelf 账号密码"
                     } else {
-                        "*".repeat(password.length.coerceAtMost(24))
+                        "已设置，点击修改"
                     }
                 setDefaultValue("")
                 setOnBindEditTextListener { editText ->
@@ -326,8 +359,8 @@ class InkShelf(
             SChapter(
                 url = "/api/comics/${chapter.id}",
                 name = displayName,
-                chapterNumber = chapter.order.takeIf { it > 0 }?.toFloat() ?: -1f,
-                scanlators = listOfNotNull(author.takeIf { it.isNotBlank() }),
+                chapterNumber = chapter.order.takeIf { it > 0 }?.toFloat(),
+                scanlators = emptyList(),
                 dateUpload = parseDate(chapter.updatedAt),
             )
         }
@@ -358,6 +391,7 @@ class InkShelf(
         private const val PREF_ADDRESS = "Address"
         private const val PREF_USERNAME = "Username"
         private const val PREF_PASSWORD = "Password"
+        private const val AUTH_CACHE_MS = 5 * 60 * 1000L
 
         private val CONTENT_TYPES = listOf(
             "",

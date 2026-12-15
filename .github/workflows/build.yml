@@ -10,6 +10,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: inkshelf-extension-publish
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,7 +26,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: keiyoushi/extensions-source
-          ref: main
+          # Pinned to the upstream builder tested on 2026-12-15.
+          ref: 2cf0bcae1c679ea4238403108fa77550609ec92f
           path: upstream
 
       - name: Generate extension icons
@@ -72,6 +77,21 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Verify versionCode was increased
+        run: |
+          BUILD_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' extension/build.gradle.kts | head -n 1)
+          if [ -z "$BUILD_CODE" ] || [ "$BUILD_CODE" -lt 1 ]; then
+            echo "::error::Cannot read a positive versionCode from extension/build.gradle.kts"
+            exit 1
+          fi
+          INDEX_URL="https://raw.githubusercontent.com/chengfa2333/inkshelf-mihon-extension/repo/index.min.json?verify=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          PUBLISHED_CODE=$(curl -fsSL --retry 4 --retry-all-errors --max-time 25 "$INDEX_URL" | python -c 'import json,sys; data=json.load(sys.stdin); print(int(data[0]["code"]))')
+          if [ "$BUILD_CODE" -le "$PUBLISHED_CODE" ]; then
+            echo "::error::versionCode must be increased: local=$BUILD_CODE published=$PUBLISHED_CODE"
+            exit 1
+          fi
+          echo "versionCode check passed: local=$BUILD_CODE published=$PUBLISHED_CODE"
 
       - name: Prepare fixed signing key
         working-directory: upstream
