@@ -141,6 +141,19 @@ jobs:
               json.dumps(index, ensure_ascii=False, separators=(",", ":")),
               encoding="utf-8"
           )
+          repo_metadata = {
+              "index_v2": None,
+              "meta": {
+                  "name": "InkShelf",
+                  "shortName": "InkShelf",
+                  "website": "https://github.com/chengfa2333/inkshelf-mihon-extension",
+                  "signingKeyFingerprint": "e02bef2c6b2f76a3bdcf871acdbc1f575e177cd8f593c333505df432ed9d2698",
+              },
+          }
+          Path("generated-repo/repo.json").write_text(
+              json.dumps(repo_metadata, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8"
+          )
           PY
           git worktree add --detach publish-repo
           cd publish-repo
@@ -149,9 +162,10 @@ jobs:
           mkdir -p apk
           cp ../generated-repo/apk/*.apk apk/
           cp ../generated-repo/index.min.json index.min.json
+          cp ../generated-repo/repo.json repo.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add apk index.min.json
+          git add apk index.min.json repo.json
           git commit -m "Publish InkShelf ${BUILD_VERSION} (${BUILD_CODE})"
           git push --force origin HEAD:repo
 
