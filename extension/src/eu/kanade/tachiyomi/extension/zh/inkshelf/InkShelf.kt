@@ -264,11 +264,12 @@ class InkShelf(
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val comic = getJson<ComicDto>(chapter.url)
+        val comicPath = chapter.url.substringBefore('?')
+        val comic = getJson<ComicDto>(comicPath)
         return (0 until comic.pageCount).map { index ->
             Page(
                 index = index,
-                imageUrl = "$baseUrl${chapter.url}/pages/$index",
+                imageUrl = "$baseUrl$comicPath/pages/$index",
             )
         }
     }
@@ -361,7 +362,9 @@ class InkShelf(
                 else -> "$label · $chapterTitle"
             }
             SChapter(
-                url = "/api/comics/${chapter.id}",
+                // Versioned chapter identity forces Mihon to drop legacy rows whose
+                // chapter numbers were saved incorrectly, then insert a clean 1..N list.
+                url = "/api/comics/${chapter.id}?schema=$CHAPTER_SCHEMA_VERSION",
                 name = displayName,
                 // InkShelf already returns chapters in library order. Always emit a dense
                 // sequence so Mihon does not invent missing chapters from stale metadata.
@@ -399,6 +402,7 @@ class InkShelf(
         private const val PREF_USERNAME = "Username"
         private const val PREF_PASSWORD = "Password"
         private const val AUTH_CACHE_MS = 5 * 60 * 1000L
+        private const val CHAPTER_SCHEMA_VERSION = 2
 
         private val CONTENT_TYPES = listOf(
             "",
