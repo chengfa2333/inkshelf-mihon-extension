@@ -346,9 +346,17 @@ class InkShelf(
         initialized = true,
     )
 
-    private fun SeriesDto.toChapters(): List<SChapter> = chapters
-        .sortedBy { it.order }
-        .map { chapter ->
+    private fun SeriesDto.toChapters(): List<SChapter> {
+        val orderedChapters = chapters.sortedWith(
+            compareBy<ChapterDto> { it.order }
+                .thenBy { it.label }
+                .thenBy { it.id },
+        )
+        val sourceOrders = orderedChapters.map { it.order.takeIf { order -> order > 0 } }
+        val hasUsableOrders =
+            sourceOrders.all { it != null } &&
+                sourceOrders.distinct().size > 1
+        return orderedChapters.mapIndexed { index, chapter ->
             val label = chapter.label.trim()
             val chapterTitle = chapter.title.trim()
             val displayName = when {
@@ -356,14 +364,20 @@ class InkShelf(
                 chapterTitle.isBlank() || chapterTitle == label || chapterTitle == title -> label
                 else -> "$label · $chapterTitle"
             }
+            val chapterNumber = if (hasUsableOrders) {
+                sourceOrders[index]!!.toFloat()
+            } else {
+                (index + 1).toFloat()
+            }
             SChapter(
                 url = "/api/comics/${chapter.id}",
                 name = displayName,
-                chapterNumber = chapter.order.takeIf { it > 0 }?.toFloat() ?: -1f,
+                chapterNumber = chapterNumber,
                 scanlators = emptyList(),
                 dateUpload = parseDate(chapter.updatedAt),
             )
         }
+    }
 
     private fun parseDate(value: String?): Long = runCatching {
         Instant.parse(value ?: "").toEpochMilli()
