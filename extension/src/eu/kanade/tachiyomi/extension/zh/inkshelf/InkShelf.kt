@@ -352,10 +352,6 @@ class InkShelf(
                 .thenBy { it.label }
                 .thenBy { it.id },
         )
-        val sourceOrders = orderedChapters.map { it.order.takeIf { order -> order > 0 } }
-        val hasUsableOrders =
-            sourceOrders.all { it != null } &&
-                sourceOrders.distinct().size > 1
         return orderedChapters.mapIndexed { index, chapter ->
             val label = chapter.label.trim()
             val chapterTitle = chapter.title.trim()
@@ -364,15 +360,12 @@ class InkShelf(
                 chapterTitle.isBlank() || chapterTitle == label || chapterTitle == title -> label
                 else -> "$label · $chapterTitle"
             }
-            val chapterNumber = if (hasUsableOrders) {
-                sourceOrders[index]!!.toFloat()
-            } else {
-                (index + 1).toFloat()
-            }
             SChapter(
                 url = "/api/comics/${chapter.id}",
                 name = displayName,
-                chapterNumber = chapterNumber,
+                // InkShelf already returns chapters in library order. Always emit a dense
+                // sequence so Mihon does not invent missing chapters from stale metadata.
+                chapterNumber = (index + 1).toFloat(),
                 scanlators = emptyList(),
                 dateUpload = parseDate(chapter.updatedAt),
             )
