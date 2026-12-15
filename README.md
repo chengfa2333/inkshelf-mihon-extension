@@ -54,7 +54,8 @@ e02bef2c6b2f76a3bdcf871acdbc1f575e177cd8f593c333505df432ed9d2698
 ```text
 repo.json
 index.min.json
-apk/tachiyomi-zh.inkshelf-v1.6.2.apk
+apk/tachiyomi-zh.inkshelf-v1.6.6.apk
+icon/eu.kanade.tachiyomi.extension.zh.inkshelf.png
 ```
 
 `repo.json` 是新版 Mihon 读取的商店元数据，包含商店名称和固定签名证书指纹；`index.min.json` 保存扩展列表与版本信息。
@@ -62,7 +63,7 @@ apk/tachiyomi-zh.inkshelf-v1.6.2.apk
 ### 发布新版本
 
 1. 修改扩展代码。
-2. 打开 `extension/build.gradle.kts`，把 `versionCode` 从当前数字加一，例如 `5` 改为 `6`。
+2. 打开 `extension/build.gradle.kts`，把 `versionCode` 从当前数字加一，例如 `6` 改为 `7`。
 3. 推送到 `main`（或在 GitHub Actions 页面手动运行 `Build InkShelf Mihon Extension`）。
 4. 等待构建成功。工作流会使用相同的固定密钥签名，并更新 Release 与 `repo/index.min.json`。
 5. 在 Mihon 的扩展仓库中刷新，即可识别并安装新版本。

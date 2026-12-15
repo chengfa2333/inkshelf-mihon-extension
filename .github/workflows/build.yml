@@ -133,6 +133,9 @@ jobs:
           export APK_PATH APK_NAME BUILD_CODE BUILD_VERSION
           mkdir -p generated-repo/apk
           cp "$APK_PATH" "generated-repo/apk/$APK_NAME"
+          mkdir -p generated-repo/icon
+          cp extension/res/mipmap-xxxhdpi/ic_launcher.png \
+            "generated-repo/icon/eu.kanade.tachiyomi.extension.zh.inkshelf.png"
           python - <<'PY'
           import json
           import os
@@ -142,7 +145,8 @@ jobs:
               {
                   "name": "InkShelf",
                   "pkg": "eu.kanade.tachiyomi.extension.zh.inkshelf",
-                  "apk": f"apk/{os.environ['APK_NAME']}",
+                  # Mihon's legacy store prepends "$storeBaseUrl/apk/" itself.
+                  "apk": os.environ["APK_NAME"],
                   "lang": "zh",
                   "code": int(os.environ["BUILD_CODE"]),
                   "version": os.environ["BUILD_VERSION"],
@@ -179,13 +183,14 @@ jobs:
           cd publish-repo
           git checkout --orphan repo
           git rm -rf .
-          mkdir -p apk
+          mkdir -p apk icon
           cp ../generated-repo/apk/*.apk apk/
+          cp ../generated-repo/icon/*.png icon/
           cp ../generated-repo/index.min.json index.min.json
           cp ../generated-repo/repo.json repo.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add apk index.min.json repo.json
+          git add apk icon index.min.json repo.json
           git commit -m "Publish InkShelf ${BUILD_VERSION} (${BUILD_CODE})"
           git push --force origin HEAD:repo
 
