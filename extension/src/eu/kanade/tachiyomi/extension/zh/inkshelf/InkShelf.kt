@@ -359,7 +359,7 @@ class InkShelf(
             SChapter(
                 url = "/api/comics/${chapter.id}",
                 name = displayName,
-                chapterNumber = chapter.order.takeIf { it > 0 }?.toFloat(),
+                chapterNumber = chapter.order.takeIf { it > 0 }?.toFloat() ?: -1f,
                 scanlators = emptyList(),
                 dateUpload = parseDate(chapter.updatedAt),
             )
