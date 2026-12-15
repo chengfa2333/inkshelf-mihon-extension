@@ -78,20 +78,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Verify versionCode was increased
+      - name: Validate local extension versionCode
         run: |
           BUILD_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' extension/build.gradle.kts | head -n 1)
           if [ -z "$BUILD_CODE" ] || [ "$BUILD_CODE" -lt 1 ]; then
             echo "::error::Cannot read a positive versionCode from extension/build.gradle.kts"
             exit 1
           fi
-          INDEX_URL="https://raw.githubusercontent.com/chengfa2333/inkshelf-mihon-extension/repo/index.min.json?verify=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          PUBLISHED_CODE=$(curl -fsSL --retry 4 --retry-all-errors --max-time 25 "$INDEX_URL" | python -c 'import json,sys; data=json.load(sys.stdin); print(int(data[0]["code"]))')
-          if [ "$BUILD_CODE" -le "$PUBLISHED_CODE" ]; then
-            echo "::error::versionCode must be increased: local=$BUILD_CODE published=$PUBLISHED_CODE"
-            exit 1
-          fi
-          echo "versionCode check passed: local=$BUILD_CODE published=$PUBLISHED_CODE"
+          echo "Local extension/build.gradle.kts versionCode=$BUILD_CODE"
 
       - name: Prepare fixed signing key
         working-directory: upstream
@@ -116,6 +110,35 @@ jobs:
           find upstream/src/zh/inkshelf/build/outputs -type f -name '*.apk' -exec cp {} artifact/ \;
           ls -lh artifact
 
+      - name: Verify published APK versionCode was increased
+        run: |
+          APK_PATH=$(find artifact -type f -name '*.apk' | head -n 1)
+          ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          AAPT2=$(find "$ANDROID_SDK/build-tools" -type f -name aapt2 | sort -V | tail -n 1)
+          if [ -z "$AAPT2" ]; then
+            echo "::error::aapt2 was not found under $ANDROID_SDK/build-tools"
+            exit 1
+          fi
+          APK_CODE=$("$AAPT2" dump badging "$APK_PATH" | sed -n "s/^package:.*versionCode='\([0-9][0-9]*\)'.*/\1/p" | head -n 1)
+          if [ -z "$APK_CODE" ] || [ "$APK_CODE" -lt 1 ]; then
+            echo "::error::Cannot read the manifest versionCode from $APK_PATH"
+            exit 1
+          fi
+          echo "APK_CODE=$APK_CODE" >> "$GITHUB_ENV"
+          REPO_SHA=$(curl -fsSL --retry 4 --retry-all-errors --max-time 25 \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/chengfa2333/inkshelf-mihon-extension/git/ref/heads/repo" \
+            | python -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])')
+          INDEX_URL="https://raw.githubusercontent.com/chengfa2333/inkshelf-mihon-extension/${REPO_SHA}/index.min.json"
+          PUBLISHED_CODE=$(curl -fsSL --retry 4 --retry-all-errors --max-time 25 "$INDEX_URL" \
+            | python -c 'import json,sys; data=json.load(sys.stdin); print(int(data[0]["code"]))')
+          if [ "$APK_CODE" -le "$PUBLISHED_CODE" ]; then
+            echo "::error::APK manifest versionCode must be increased: manifest=$APK_CODE published=$PUBLISHED_CODE"
+            exit 1
+          fi
+          echo "Manifest versionCode check passed: manifest=$APK_CODE published=$PUBLISHED_CODE"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -130,7 +153,7 @@ jobs:
           APK_NAME=$(basename "$APK_PATH")
           BUILD_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' extension/build.gradle.kts | head -n 1)
           BUILD_VERSION=$(printf '%s' "$APK_NAME" | sed -E 's/.*-v([0-9][0-9.]*)\.apk$/\1/')
-          export APK_PATH APK_NAME BUILD_CODE BUILD_VERSION
+          export APK_PATH APK_NAME BUILD_CODE BUILD_VERSION APK_CODE
           mkdir -p generated-repo/apk
           cp "$APK_PATH" "generated-repo/apk/$APK_NAME"
           mkdir -p generated-repo/icon
@@ -148,7 +171,10 @@ jobs:
                   # Mihon's legacy store prepends "$storeBaseUrl/apk/" itself.
                   "apk": os.environ["APK_NAME"],
                   "lang": "zh",
-                  "code": int(os.environ["BUILD_CODE"]),
+                  # Mihon compares against AndroidManifest versionCode, which includes
+                  # the Keiyoushi library prefix (for example 106006), not only the
+                  # project-local versionCode from build.gradle.kts.
+                  "code": int(os.environ["APK_CODE"]),
                   "version": os.environ["BUILD_VERSION"],
                   "nsfw": 0,
                   "sources": [
@@ -191,7 +217,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add apk icon index.min.json repo.json
-          git commit -m "Publish InkShelf ${BUILD_VERSION} (${BUILD_CODE})"
+          git commit -m "Publish InkShelf ${BUILD_VERSION} (${APK_CODE})"
           git push --force origin HEAD:repo
 
       - name: Publish GitHub Release
