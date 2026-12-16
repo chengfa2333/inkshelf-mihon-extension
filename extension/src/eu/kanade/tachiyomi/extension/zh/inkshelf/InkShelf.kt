@@ -265,11 +265,16 @@ class InkShelf(
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val comicPath = chapter.url.substringBefore('?')
-        val comic = getJson<ComicDto>(comicPath)
+        val comicUrl = if (comicPath.startsWith("http://") || comicPath.startsWith("https://")) {
+            comicPath
+        } else {
+            "$baseUrl$comicPath"
+        }
+        val comic = getJson<ComicDto>(comicUrl)
         return (0 until comic.pageCount).map { index ->
             Page(
                 index = index,
-                imageUrl = "$baseUrl$comicPath/pages/$index",
+                imageUrl = "$comicUrl/pages/$index",
             )
         }
     }
@@ -361,18 +366,17 @@ class InkShelf(
                 chapterTitle.isBlank() || chapterTitle == label || chapterTitle == title -> label
                 else -> "$label · $chapterTitle"
             }
-            SChapter(
+            SChapter.create().apply {
                 // Versioned chapter identity forces Mihon to drop legacy rows whose
                 // chapter numbers were saved incorrectly, then insert a clean 1..N list.
-                url = "/api/comics/${chapter.id}?schema=$CHAPTER_SCHEMA_VERSION",
-                name = displayName,
-                // InkShelf already returns chapters in library order. Always emit a dense
-                // sequence so Mihon does not invent missing chapters from stale metadata.
-                chapterNumber = (index + 1).toFloat(),
-                scanlators = emptyList(),
-                dateUpload = parseDate(chapter.updatedAt),
-            )
-        }
+                url = "$baseUrl/api/comics/${chapter.id}?schema=$CHAPTER_SCHEMA_VERSION"
+                name = displayName
+                // Match official local-library extensions: dense sequence plus newest-first order.
+                chapterNumber = (index + 1).toFloat()
+                scanlators = emptyList()
+                dateUpload = parseDate(chapter.updatedAt)
+            }
+        }.sortedByDescending { it.chapterNumber }
     }
 
     private fun parseDate(value: String?): Long = runCatching {
@@ -402,7 +406,7 @@ class InkShelf(
         private const val PREF_USERNAME = "Username"
         private const val PREF_PASSWORD = "Password"
         private const val AUTH_CACHE_MS = 5 * 60 * 1000L
-        private const val CHAPTER_SCHEMA_VERSION = 2
+        private const val CHAPTER_SCHEMA_VERSION = 3
 
         private val CONTENT_TYPES = listOf(
             "",
