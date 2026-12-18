@@ -334,23 +334,27 @@ class InkShelf(
         )
     }
 
-    private fun SeriesDto.toSManga(): SManga = SManga(
-        url = "/api/series/$id",
-        title = title.ifBlank { "未命名漫画" },
-        thumbnailUrl = "$baseUrl/api/series/$id/cover?v=${updatedAt.orEmpty()}",
-        author = author.takeIf { it.isNotBlank() },
-        artist = author.takeIf { it.isNotBlank() },
-        description = description.takeIf { it.isNotBlank() },
-        genres = tags.map { it.name }.filter { it.isNotBlank() },
-        status = when (status) {
-            "ongoing" -> SManga.Status.ONGOING
-            "completed" -> SManga.Status.COMPLETED
-            "hiatus" -> SManga.Status.ON_HIATUS
-            "cancelled" -> SManga.Status.CANCELLED
-            else -> SManga.Status.UNKNOWN
-        },
-        initialized = true,
-    )
+    private fun SeriesDto.toSManga(): SManga {
+        val authorName = author.trim()
+        val circleName = circle.trim()
+        return SManga(
+            url = "/api/series/$id",
+            title = title.ifBlank { "未命名漫画" },
+            thumbnailUrl = "$baseUrl/api/series/$id/cover?v=${updatedAt.orEmpty()}",
+            author = circleName.ifBlank { authorName }.takeIf { it.isNotBlank() },
+            artist = authorName.takeIf { it.isNotBlank() },
+            description = description.takeIf { it.isNotBlank() },
+            genres = tags.map { it.name }.filter { it.isNotBlank() },
+            status = when (status) {
+                "ongoing" -> SManga.Status.ONGOING
+                "completed" -> SManga.Status.COMPLETED
+                "hiatus" -> SManga.Status.ON_HIATUS
+                "cancelled" -> SManga.Status.CANCELLED
+                else -> SManga.Status.UNKNOWN
+            },
+            initialized = true,
+        )
+    }
 
     private fun SeriesDto.toChapters(): List<SChapter> {
         val orderedChapters = chapters.sortedWith(
@@ -459,6 +463,7 @@ private data class SeriesDto(
     val id: String,
     val title: String = "",
     val author: String = "",
+    val circle: String = "",
     val description: String = "",
     val status: String = "",
     val updatedAt: String? = null,

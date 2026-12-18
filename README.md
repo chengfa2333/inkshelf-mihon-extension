@@ -38,6 +38,7 @@ e02bef2c6b2f76a3bdcf871acdbc1f575e177cd8f593c333505df432ed9d2698
 - 支持正常的首次初始化账号模式，也支持 `APP_PASSWORD` HTTP Basic 兼容模式。
 - 支持热门、最近更新、搜索，以及类型、年龄分级和排序筛选。
 - 支持系列详情、章节列表、分页图片阅读和 Mihon 下载。
+- 社团与作者分开读取：社团显示在 Mihon 的作者栏，作者显示在画师栏。
 - 标记为不计流量来源，适合本地局域网。
 
 ## 通过 GitHub Actions 编译
@@ -54,7 +55,7 @@ e02bef2c6b2f76a3bdcf871acdbc1f575e177cd8f593c333505df432ed9d2698
 ```text
 repo.json
 index.min.json
-apk/tachiyomi-zh.inkshelf-v1.6.9.apk
+apk/tachiyomi-zh.inkshelf-v1.6.10.apk
 icon/eu.kanade.tachiyomi.extension.zh.inkshelf.png
 ```
 
